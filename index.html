@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>中国象棋（仅红方） — 三步路径可视化</title>
+    <link rel="stylesheet" href="css/bootstrap.min.css" />
+    <style>
+      :root{--cell-size:56px}
+      body{padding:1.5rem;background:#f8f9fa}
+      .board{display:grid;grid-template-columns:repeat(9,var(--cell-size));grid-template-rows:repeat(10,var(--cell-size));gap:0;border:4px solid #8b3e2f;background:#f2d6c9;margin:0 auto}
+      .cell{width:var(--cell-size);height:var(--cell-size);box-sizing:border-box;border:1px solid rgba(0,0,0,0.08);position:relative;display:flex;align-items:center;justify-content:center;font-size:1.25rem}
+      .cell .piece{width:44px;height:44px;border-radius:50%;display:flex;align-items:center;justify-content:center;background:#fff;color:#c62828;border:2px solid #c62828;font-weight:700;cursor:pointer}
+      .cell.black-square{background:transparent}
+      .dot{position:absolute;width:16px;height:16px;border-radius:50%;transform:translate(-50%,-50%);pointer-events:auto;z-index:5}
+      .dot.preview{pointer-events:auto;opacity:0.85;cursor:default}
+      .dot.step1{background:yellow;border:2px solid #b28a00}
+      .dot.step2{background:rebeccapurple;opacity:0.9}
+      .dot.step3{background:#e53935}
+      .controls{max-width:960px;margin:0 auto 1rem;display:flex;gap:.5rem;align-items:center}
+      .legend{display:flex;gap:.5rem;align-items:center;margin-left:auto}
+      .badge-sym{display:inline-block;width:22px;height:22px;border-radius:4px;background:#fff;border:1px solid #ddd;text-align:center;line-height:22px}
+      .info{max-width:960px;margin:0 auto;color:#333}
+      @media (max-width:640px){:root{--cell-size:40px}.controls{flex-direction:column;align-items:flex-start}.legend{margin-left:0}}
+    </style>
+  </head>
+  <body>
+    <div class="controls">
+      <button id="resetBtn" class="btn btn-outline-secondary">重置选择</button>
+      <button id="deleteBtn" class="btn btn-outline-danger ms-2">删除棋子</button>
+      <div class="ms-2">说明：点击棋子查看最多 3 步路径（1步=黄，2步=紫，3步=红）。</div>
+      <div class="ms-3">
+        模式：
+        <div class="btn-group ms-2" role="group" aria-label="模式切换">
+          <button id="modeStep" class="btn btn-sm btn-primary active">步骤模式</button>
+          <button id="modeGlobal" class="btn btn-sm btn-outline-primary">全局模式</button>
+        </div>
+      </div>
+      <div class="ms-3" id="globalDepthWrap" style="display:none">
+        显示步数：
+        <div class="btn-group ms-2" role="group" aria-label="全局步数">
+          <button class="btn btn-sm btn-outline-secondary depthBtn" data-depth="1">1</button>
+          <button class="btn btn-sm btn-outline-secondary depthBtn" data-depth="2">2</button>
+          <button class="btn btn-sm btn-outline-secondary depthBtn active" data-depth="3">3</button>
+        </div>
+      </div>
+      <div class="legend">
+        <div class="badge-sym">黄</div><small>1步</small>
+        <div class="badge-sym">紫</div><small>2步</small>
+        <div class="badge-sym">红</div><small>3步</small>
+      </div>
+    </div>
+
+    <div id="board" class="board" aria-label="象棋棋盘"></div>
+
+    <div class="info mt-3 text-center small">注意：本演示用于分析走法，仅包含红方棋子（上方黑方已移除），棋子会被友方棋子阻挡。</div>
+
+    <script>
+      const COLS = 9, ROWS = 10;
+      const initialBoard = () => {
+        const b = Array.from({length:ROWS},()=>Array(COLS).fill(null));
+        const back = ['r','n','b','a','k','a','b','n','r'];
+        for(let x=0;x<COLS;x++) b[9][x] = {side:'red',type:back[x]};
+        b[7][1] = {side:'red',type:'c'}; b[7][7] = {side:'red',type:'c'};
+        [0,2,4,6,8].forEach(x=>b[6][x]={side:'red',type:'p'});
+        return b;
+      }
+
+      let board = initialBoard();
+      const boardEl = document.getElementById('board');
+
+      // interaction state
+      let selectedPiece = null; // {x,y}
+      let moveStage = 0; // 0=none,1=show yellow,2=purple,3=red
+      let mode = 'step'; // 'step' or 'global'
+      let globalDepth = 3;
+
+      function inBounds(x,y){return x>=0 && x<COLS && y>=0 && y<ROWS}
+      function cloneBoard(b){return b.map(row=>row.map(cell=>cell?{...cell}:null))}
+
+      function getMovesFor(piece, x,y, b){
+        if(!piece) return [];
+        const t = piece.type; const moves = [];
+
+        if(t==='r'){
+          const dirs = [[1,0],[-1,0],[0,1],[0,-1]];
+          for(const [dx,dy] of dirs){
+            let nx=x+dx, ny=y+dy;
+            while(inBounds(nx,ny)){
+              if(b[ny][nx]===null) moves.push([nx,ny]); else break;
+              nx+=dx; ny+=dy;
+            }
+          }
+        } else if(t==='n'){
+          const cand = [[2,1],[2,-1],[-2,1],[-2,-1],[1,2],[1,-2],[-1,2],[-1,-2]];
+          for(const [dx,dy] of cand){
+            const nx=x+dx, ny=y+dy; if(!inBounds(nx,ny)) continue;
+            let legx = x + (dx===2?1:(dx===-2?-1:0));
+            let legy = y + (dy===2?1:(dy===-2?-1:0));
+            if(dx===2||dx===-2){ legy = y; }
+            if(dy===2||dy===-2){ legx = x; }
+            if(b[legy] && b[legy][legx]) continue;
+            if(b[ny][nx]===null) moves.push([nx,ny]);
+          }
+        } else if(t==='b'){
+          const cand = [[2,2],[2,-2],[-2,2],[-2,-2]];
+          for(const [dx,dy] of cand){
+            const nx=x+dx, ny=y+dy; if(!inBounds(nx,ny)) continue;
+            const mx = x + dx/2, my = y + dy/2; if(b[my] && b[my][mx]) continue;
+            if(ny < 5) continue; if(b[ny][nx]===null) moves.push([nx,ny]);
+          }
+        } else if(t==='c'){
+          const dirs = [[1,0],[-1,0],[0,1],[0,-1]];
+          for(const [dx,dy] of dirs){
+            let nx=x+dx, ny=y+dy; while(inBounds(nx,ny)){
+              if(b[ny][nx]===null) moves.push([nx,ny]); else break; nx+=dx; ny+=dy;
+            }
+          }
+        } else if(t==='p'){
+          const forwardY = y-1; if(inBounds(x,forwardY) && b[forwardY][x]===null) moves.push([x,forwardY]);
+          if(y<=4){ if(inBounds(x-1,y) && b[y][x-1]===null) moves.push([x-1,y]); if(inBounds(x+1,y) && b[y][x+1]===null) moves.push([x+1,y]); }
+        } else if(t==='a'){
+          const cand = [[1,1],[1,-1],[-1,1],[-1,-1]]; for(const [dx,dy] of cand){
+            const nx=x+dx, ny=y+dy; if(!inBounds(nx,ny)) continue; if(nx<3||nx>5||ny<7||ny>9) continue; if(b[ny][nx]===null) moves.push([nx,ny]); }
+        } else if(t==='k'){
+          const cand = [[1,0],[-1,0],[0,1],[0,-1]]; for(const [dx,dy] of cand){
+            const nx=x+dx, ny=y+dy; if(!inBounds(nx,ny)) continue; if(nx<3||nx>5||ny<7||ny>9) continue; if(b[ny][nx]===null) moves.push([nx,ny]); }
+        }
+        return moves;
+      }
+
+      // render board and pieces; dots rendered separately via showMoves
+      function render(){
+        boardEl.innerHTML = '';
+        for(let y=0;y<ROWS;y++){
+          for(let x=0;x<COLS;x++){
+            const cell = document.createElement('div'); cell.className='cell'; cell.dataset.x=x; cell.dataset.y=y;
+            const piece = board[y][x];
+            if(piece){ const p=document.createElement('div'); p.className='piece'; p.textContent=pieceChar(piece.type); p.dataset.x=x; p.dataset.y=y; p.title=pieceTitle(piece.type); p.addEventListener('click',onPieceClick); cell.appendChild(p);} 
+            boardEl.appendChild(cell);
+          }
+        }
+        // if a piece selected, show moves according to mode
+        if(selectedPiece){
+          if(mode==='step' && moveStage>0) showMovesFor(selectedPiece.x, selectedPiece.y, moveStage);
+          if(mode==='global') showGlobalMoves(selectedPiece.x, selectedPiece.y, globalDepth);
+        }
+      }
+
+      function pieceChar(t){return {r:'车',n:'马',b:'相',a:'仕',k:'帅',c:'炮',p:'兵'}[t]||'?'}
+      function pieceTitle(t){return {r:'车',n:'马',b:'相',a:'仕',k:'帅',c:'炮',p:'兵'}[t]||t}
+
+      function clearDots(){ document.querySelectorAll('.dot').forEach(d=>d.remove()); }
+
+      // layout dots inside a cell depending on how many are present
+      function layoutDotsInCell(cell){
+        const dots = Array.from(cell.querySelectorAll('.dot'));
+        if(dots.length===0) return;
+        // sort by stage for consistent positioning (1->center/left/top)
+        dots.sort((a,b)=>Number(a.dataset.stage||0)-Number(b.dataset.stage||0));
+        const n = dots.length;
+        if(n===1){ dots[0].style.left='50%'; dots[0].style.top='50%'; }
+        else if(n===2){ dots[0].style.left='30%'; dots[0].style.top='50%'; dots[1].style.left='70%'; dots[1].style.top='50%'; }
+        else if(n===3){ // triangular for three
+          const positions = [[50,30],[30,70],[70,70]];
+          for(let i=0;i<3;i++){ const pos = positions[i]; dots[i].style.left = pos[0] + '%'; dots[i].style.top = pos[1] + '%'; }
+        }
+        else if(n===4){ // four corners like a dice
+          const positions = [[30,30],[70,30],[30,70],[70,70]];
+          for(let i=0;i<4;i++){ const pos = positions[i]; dots[i].style.left = pos[0] + '%'; dots[i].style.top = pos[1] + '%'; }
+        }
+        else { // more than 4 -> place first four in corners then stack remaining at bottom-right
+          const corners = [[30,30],[70,30],[30,70],[70,70]];
+          for(let i=0;i<dots.length;i++){
+            if(i<4){ const pos = corners[i]; dots[i].style.left = pos[0] + '%'; dots[i].style.top = pos[1] + '%'; }
+            else { const offset = (i-4)*6; dots[i].style.left = (80+offset/10) + '%'; dots[i].style.top = (80+offset/10) + '%'; }
+          }
+        }
+      }
+
+      // 显示从 (x,y) 出发的一步走法，dotClass 根据 stage 决定颜色
+      // showMovesFor: render actual stage dots (clickable). For stage 1 (yellow), hovering a dot previews stage2 (purple).
+      function showMovesFor(x,y,stage){
+        clearDots();
+        // do not clear preview layers here — retain previews until user moves elsewhere
+        const piece = board[y][x]; if(!piece) return;
+        const moves = getMovesFor(piece,x,y,board);
+        moves.forEach(([mx,my])=>{
+          const idx = my*COLS + mx; const cell = boardEl.children[idx]; if(!cell) return;
+          const dot = document.createElement('div'); dot.className='dot step'+stage; dot.style.left='50%'; dot.style.top='50%';
+          dot.dataset.x=mx; dot.dataset.y=my; dot.dataset.stage=stage; dot.title = (stage)+' 步';
+          // hover preview for next stage
+          dot.addEventListener('mouseenter', (e)=>{ e.stopPropagation(); if(stage<3) showPreviewMovesFrom(mx,my,stage+1); });
+          // click -> perform move for actual stage dots
+          dot.addEventListener('click', (e)=>{ e.stopPropagation(); onMoveDotClick(mx,my,stage); });
+          cell.appendChild(dot);
+          layoutDotsInCell(cell);
+        });
+      }
+
+      // show preview moves from a hypothetical position (not moving the real piece)
+      // showPreviewMovesFrom: render preview dots for a hypothetical move from (hx,hy)
+      // We clear preview dots with stage >= current stage to allow keeping upper-layer previews.
+      function showPreviewMovesFrom(hx,hy,stage){
+        clearPreviewDots(stage);
+        if(!selectedPiece) return; // nothing selected
+        const piece = board[selectedPiece.y][selectedPiece.x]; if(!piece) return;
+        const nb = cloneBoard(board);
+        nb[hy][hx] = nb[selectedPiece.y][selectedPiece.x]; nb[selectedPiece.y][selectedPiece.x] = null;
+        const moves = getMovesFor(nb[hy][hx], hx, hy, nb);
+        moves.forEach(([mx,my])=>{
+          const idx = my*COLS + mx; const cell = boardEl.children[idx]; if(!cell) return;
+          const dot = document.createElement('div'); dot.className='dot preview step'+stage; dot.style.left='50%'; dot.style.top='50%';
+          dot.dataset.x=mx; dot.dataset.y=my; dot.dataset.stage=stage; dot.title = '预览 ' + stage + ' 步';
+          // allow hovering on preview to generate deeper previews, but prevent clicks
+          dot.addEventListener('mouseenter', (e)=>{ e.stopPropagation(); if(stage<3) showPreviewMovesFrom(mx,my,stage+1); });
+          dot.addEventListener('mouseleave', (e)=>{ e.stopPropagation(); clearPreviewDots(stage+1); });
+          dot.addEventListener('click', (e)=>{ 
+            e.stopPropagation(); e.preventDefault(); 
+            // try to forward click to an actual (non-preview) dot in the same cell if present
+            const cell = boardEl.children[(my*COLS + mx)];
+            if(cell){
+              const actual = cell.querySelector('.dot:not(.preview)');
+              if(actual){ actual.dispatchEvent(new MouseEvent('click',{bubbles:true})); }
+            }
+          });
+          cell.appendChild(dot);
+          layoutDotsInCell(cell);
+        });
+      }
+
+      // remove preview dots with data-stage >= minStage (if not provided, remove all)
+      function clearPreviewDots(minStage=1){
+        document.querySelectorAll('.dot.preview').forEach(d=>{
+          const s = Number(d.dataset.stage||0);
+          if(s>=minStage) d.remove();
+        });
+      }
+
+      // Build move tree up to maxDepth. Node: {x,y,depth,children,parent}
+      function buildTreeFrom(x,y,maxDepth){
+        const root = {x,y,depth:0,children:[],parent:null};
+        function dfs(node, b){
+          if(node.depth>=maxDepth) return;
+          const piece = b[node.y][node.x]; if(!piece) return;
+          const moves = getMovesFor(piece,node.x,node.y,b);
+          for(const [nx,ny] of moves){
+            const nb = cloneBoard(b);
+            nb[ny][nx] = nb[node.y][node.x]; nb[node.y][node.x] = null;
+            const child = {x:nx,y:ny,depth:node.depth+1,children:[],parent:node};
+            node.children.push(child);
+            dfs(child, nb);
+          }
+        }
+        const bcopy = cloneBoard(board);
+        dfs(root,bcopy);
+        return root;
+      }
+
+      // show all moves from (x,y) up to depth maxDepth, using color by depth (1 yellow,2 purple,3 red)
+      function showGlobalMoves(x,y,maxDepth){
+        clearDots(); clearPreviewDots();
+        const tree = buildTreeFrom(x,y,maxDepth);
+        const q = [...tree.children];
+        while(q.length){
+          const node = q.shift();
+          if(node.depth>=1 && node.depth<=maxDepth){
+            const idx = node.y*COLS + node.x; const cell = boardEl.children[idx]; if(cell){
+              const dot = document.createElement('div'); dot.className='dot step'+node.depth; dot.style.left='50%'; dot.style.top='50%';
+              dot.dataset.x=node.x; dot.dataset.y=node.y; dot.dataset.stage=node.depth; dot.title = node.depth + ' 步';
+              // click moves the piece here
+              dot.addEventListener('click', (e)=>{ e.stopPropagation(); onMoveDotClick(node.x,node.y,node.depth); });
+              cell.appendChild(dot);
+              layoutDotsInCell(cell);
+            }
+          }
+          node.children.forEach(c=>q.push(c));
+        }
+      }
+
+      // handle piece click: select piece and show only stage 1 (yellow)
+      function onPieceClick(e){ e.stopPropagation(); const x=Number(this.dataset.x), y=Number(this.dataset.y); selectedPiece={x,y}; moveStage=1; render(); }
+
+      // handle dot click: move piece, advance stage, show next moves (stage 2->purple, stage3->red)
+      function onMoveDotClick(tx,ty,stageClicked){
+        if(!selectedPiece) return; // nothing selected
+        // only accept dot clicks that match current stage
+        if(mode==='step'){
+          if(stageClicked !== moveStage) return;
+          // move piece
+          board[ty][tx] = board[selectedPiece.y][selectedPiece.x]; board[selectedPiece.y][selectedPiece.x] = null;
+          selectedPiece = {x:tx,y:ty};
+          // advance stage
+          if(moveStage < 3){ moveStage++; render(); } else { moveStage = 0; clearDots(); render(); }
+        } else if(mode==='global'){
+          // in global mode, clicking any shown dot moves the piece to that position
+          board[ty][tx] = board[selectedPiece.y][selectedPiece.x]; board[selectedPiece.y][selectedPiece.x] = null;
+          selectedPiece = {x:tx,y:ty};
+          // after move, recompute global moves from new position
+          render();
+        }
+      }
+
+      document.getElementById('resetBtn').addEventListener('click', ()=>{ board = initialBoard(); selectedPiece=null; moveStage=0; clearDots(); clearPreviewDots(); render(); });
+      document.getElementById('deleteBtn').addEventListener('click', ()=>{ 
+        if(selectedPiece){
+          board[selectedPiece.y][selectedPiece.x] = null;
+          selectedPiece = null; moveStage = 0; clearDots(); clearPreviewDots(); render();
+        }
+      });
+      document.body.addEventListener('click', (e)=>{ if(!e.target.closest('.piece') && !e.target.closest('.dot')){ selectedPiece=null; moveStage=0; clearDots(); clearPreviewDots(); render(); } });
+
+      // mode controls
+      const modeStepBtn = document.getElementById('modeStep');
+      const modeGlobalBtn = document.getElementById('modeGlobal');
+      const globalDepthWrap = document.getElementById('globalDepthWrap');
+      modeStepBtn.addEventListener('click', ()=>{ mode='step'; modeStepBtn.classList.add('btn-primary'); modeStepBtn.classList.remove('btn-outline-primary'); modeGlobalBtn.classList.remove('btn-primary'); modeGlobalBtn.classList.add('btn-outline-primary'); globalDepthWrap.style.display='none'; selectedPiece=null; moveStage=0; clearDots(); clearPreviewDots(); render(); });
+      modeGlobalBtn.addEventListener('click', ()=>{ mode='global'; modeGlobalBtn.classList.add('btn-primary'); modeGlobalBtn.classList.remove('btn-outline-primary'); modeStepBtn.classList.remove('btn-primary'); modeStepBtn.classList.add('btn-outline-primary'); globalDepthWrap.style.display='inline-block'; selectedPiece=null; moveStage=0; clearDots(); clearPreviewDots(); render(); });
+
+      // depth buttons
+      document.querySelectorAll('.depthBtn').forEach(btn=>{
+        btn.addEventListener('click', ()=>{
+          document.querySelectorAll('.depthBtn').forEach(b=>b.classList.remove('active'));
+          btn.classList.add('active');
+          globalDepth = Number(btn.dataset.depth);
+          if(mode==='global' && selectedPiece) showGlobalMoves(selectedPiece.x, selectedPiece.y, globalDepth);
+        });
+      });
+
+      render();
+    </script>
+  </body>
+</html>
